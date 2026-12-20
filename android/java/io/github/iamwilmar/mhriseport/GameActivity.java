@@ -463,8 +463,13 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
 
     @Override
     public void openMenu() {
-        pad.releaseAll();
-        new SettingsMenu(this, controls).show();
+        // The gear button calls this on the UI thread; the controller hotkey (android_main.cpp) comes from its own
+        // thread, as with toggleModUi. Show the dialog on the UI thread in both cases.
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            pad.releaseAll();
+            new SettingsMenu(this, controls).show();
+        });
     }
 
     @Override

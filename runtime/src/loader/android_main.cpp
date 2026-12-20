@@ -585,14 +585,14 @@ void touch_point(int32_t action, float x, float y, int64_t time_ns, int32_t widt
 }
 
 bool mod_ui_hotkey(AInputEvent* event);  // (below, with the activity)
-bool hud_panel_hotkey(AInputEvent* event);  // (below, with the activity)
+bool settings_menu_hotkey(AInputEvent* event);  // (below, with the activity)
 void forget_held_keys();
 
 int32_t on_input(android_app* app, AInputEvent* event) {
     take_over(event);
     if (AInputEvent_getType(event) == AINPUT_EVENT_TYPE_KEY) {
         if (mod_ui_hotkey(event)) return 1;
-        if (hud_panel_hotkey(event)) return 1;
+        if (settings_menu_hotkey(event)) return 1;
         // El gesto de "atrás" del sistema desde el borde derecho (aparece una flecha): Android se queda con el toque y manda
         // la tecla BACK. No es el botón del juego (antes hacía de "-"): abre o cierra el panel del HUD (nvn/hud.cpp). Se
         // reconoce porque llega poco después de un toque que se posó en ese borde; el BACK de un botón físico o del borde
@@ -935,6 +935,25 @@ void* mod_ui_toggler(void*) {
     return nullptr;
 }
 
+// The gear's full Java settings menu, opened from the controller hotkey below. GameActivity.openMenu posts the dialog
+// to the UI thread, so calling it from this attached thread is safe.
+void* settings_menu_opener(void*) {
+    pthread_setname_np(pthread_self(), "Settings");
+    JNIEnv* env = nullptr;
+    JavaVMAttachArgs attach{JNI_VERSION_1_6, "Settings", nullptr};
+    if (g_activity && g_activity->vm->AttachCurrentThread(&env, &attach) == JNI_OK && env) {
+        jclass cls = env->GetObjectClass(g_activity->clazz);
+        jmethodID open = cls ? env->GetMethodID(cls, "openMenu", "()V") : nullptr;
+        if (env->ExceptionCheck()) env->ExceptionClear(), open = nullptr;
+        if (open) {
+            env->CallVoidMethod(g_activity->clazz, open);
+            if (env->ExceptionCheck()) env->ExceptionClear();
+        }
+        g_activity->vm->DetachCurrentThread();
+    }
+    return nullptr;
+}
+
 void forget_held_keys() { g_held_keys.clear(); }
 
 bool mod_ui_hotkey(AInputEvent* event) {
@@ -969,13 +988,13 @@ bool mod_ui_hotkey(AInputEvent* event) {
     return true;
 }
 
-// The HUD settings panel's controller hotkey: the Switch's "-" and "+" held together (BUTTON_SELECT and
-// BUTTON_START on Android). The press that completes the pair toggles the panel instead of reaching the game; both
-// keys are swallowed until they are released, so the game doesn't see the pair either. A single - or + on its own
-// still works as usual (button_for maps them to kMinus / kPlus).
+// The gear's full Java settings menu on the controller hotkey: the Switch's "-" and "+" held together (BUTTON_SELECT
+// and BUTTON_START on Android), the same menu the on-screen gear button opens. The press that completes the pair is
+// swallowed, and so are both releases, so the game sees none of it. A single - or + on its own still works as usual
+// (button_for maps them to kMinus / kPlus).
 std::vector<int32_t> g_panel_held, g_panel_swallowed;
 
-bool hud_panel_hotkey(AInputEvent* event) {
+bool settings_menu_hotkey(AInputEvent* event) {
     if (AInputEvent_getDeviceId(event) <= 0) return false;  // (not adb's virtual keys)
     const int32_t key = AKeyEvent_getKeyCode(event), action = AKeyEvent_getAction(event);
     const bool pair = key == AKEYCODE_BUTTON_SELECT || key == AKEYCODE_BUTTON_START;
@@ -1002,12 +1021,10 @@ bool hud_panel_hotkey(AInputEvent* event) {
     forget_held_keys();  // the MOD UI's hotkey tracker misses our swallowed key releases
     g_key_buttons = 0;  // the game lets go of everything it was holding, as with the MOD UI hotkey
     publish();
-    // hud.cpp toggles the panel whenever the value changes. Bit 63 keeps these out of the edge gesture's numbers;
-    // the high 32 bits are then 0x80000000, never a touch serial (opened_by_ in hud.cpp).
-    static uint32_t toggles = 0;
-    g_input.hud_gesture = (uint64_t{1} << 63) | ++toggles;
-    printf("[entrada] panel del HUD con - y +\n");
+    printf("[entrada] menu de ajustes con - y +\n");
     fflush(stdout);
+    pthread_t thread;
+    if (pthread_create(&thread, nullptr, settings_menu_opener, nullptr) == 0) pthread_detach(thread);
     return true;
 }
 
