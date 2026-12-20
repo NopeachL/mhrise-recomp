@@ -585,12 +585,14 @@ void touch_point(int32_t action, float x, float y, int64_t time_ns, int32_t widt
 }
 
 bool mod_ui_hotkey(AInputEvent* event);  // (below, with the activity)
+bool hud_panel_hotkey(AInputEvent* event);  // (below, with the activity)
 void forget_held_keys();
 
 int32_t on_input(android_app* app, AInputEvent* event) {
     take_over(event);
     if (AInputEvent_getType(event) == AINPUT_EVENT_TYPE_KEY) {
         if (mod_ui_hotkey(event)) return 1;
+        if (hud_panel_hotkey(event)) return 1;
         // El gesto de "atrás" del sistema desde el borde derecho (aparece una flecha): Android se queda con el toque y manda
         // la tecla BACK. No es el botón del juego (antes hacía de "-"): abre o cierra el panel del HUD (nvn/hud.cpp). Se
         // reconoce porque llega poco después de un toque que se posó en ese borde; el BACK de un botón físico o del borde
@@ -964,6 +966,48 @@ bool mod_ui_hotkey(AInputEvent* event) {
     printf("[entrada] MOD UI hotkey\n");
     pthread_t thread;
     if (pthread_create(&thread, nullptr, mod_ui_toggler, nullptr) == 0) pthread_detach(thread);
+    return true;
+}
+
+// The HUD settings panel's controller hotkey: the Switch's "-" and "+" held together (BUTTON_SELECT and
+// BUTTON_START on Android). The press that completes the pair toggles the panel instead of reaching the game; both
+// keys are swallowed until they are released, so the game doesn't see the pair either. A single - or + on its own
+// still works as usual (button_for maps them to kMinus / kPlus).
+std::vector<int32_t> g_panel_held, g_panel_swallowed;
+
+bool hud_panel_hotkey(AInputEvent* event) {
+    if (AInputEvent_getDeviceId(event) <= 0) return false;  // (not adb's virtual keys)
+    const int32_t key = AKeyEvent_getKeyCode(event), action = AKeyEvent_getAction(event);
+    const bool pair = key == AKEYCODE_BUTTON_SELECT || key == AKEYCODE_BUTTON_START;
+    auto erase = [](std::vector<int32_t>& v, int32_t k) {
+        const auto it = std::find(v.begin(), v.end(), k);
+        if (it == v.end()) return false;
+        v.erase(it);
+        return true;
+    };
+    if (action == AKEY_EVENT_ACTION_UP) {
+        erase(g_panel_held, key);
+        return erase(g_panel_swallowed, key);
+    }
+    if (action != AKEY_EVENT_ACTION_DOWN) return false;
+    if (AKeyEvent_getRepeatCount(event) > 0)
+        return std::find(g_panel_swallowed.begin(), g_panel_swallowed.end(), key) != g_panel_swallowed.end();
+    if (!pair) return false;
+    if (std::find(g_panel_held.begin(), g_panel_held.end(), key) == g_panel_held.end())
+        g_panel_held.push_back(key);
+    if (g_panel_held.size() < 2) return false;
+    g_panel_held.clear();
+    g_panel_swallowed.push_back(AKEYCODE_BUTTON_SELECT);
+    g_panel_swallowed.push_back(AKEYCODE_BUTTON_START);
+    forget_held_keys();  // the MOD UI's hotkey tracker misses our swallowed key releases
+    g_key_buttons = 0;  // the game lets go of everything it was holding, as with the MOD UI hotkey
+    publish();
+    // hud.cpp toggles the panel whenever the value changes. Bit 63 keeps these out of the edge gesture's numbers;
+    // the high 32 bits are then 0x80000000, never a touch serial (opened_by_ in hud.cpp).
+    static uint32_t toggles = 0;
+    g_input.hud_gesture = (uint64_t{1} << 63) | ++toggles;
+    printf("[entrada] panel del HUD con - y +\n");
+    fflush(stdout);
     return true;
 }
 
